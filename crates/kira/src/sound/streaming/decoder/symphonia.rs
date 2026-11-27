@@ -11,6 +11,9 @@ use symphonia::core::{
 	units::Timestamp,
 };
 
+#[cfg(test)]
+mod test;
+
 pub(crate) struct SymphoniaDecoder {
 	format_reader: Box<dyn FormatReader>,
 	decoder: Box<dyn AudioDecoder>,
