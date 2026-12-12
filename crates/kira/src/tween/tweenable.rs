@@ -33,7 +33,18 @@ impl Tweenable for Vec3 {
 
 impl Tweenable for Quat {
 	fn interpolate(a: Self, b: Self, amount: f64) -> Self {
-		a.slerp(b, amount as f32)
+		// glam propagates NaN components through slerp and turns a
+		// zero quaternion into non-unit results, so fall back to the
+		// finite operand (or identity) instead of poisoning gains.
+		fn usable(q: Quat) -> bool {
+			q.is_finite() && q.length_squared() > 0.0
+		}
+		match (usable(a), usable(b)) {
+			(true, true) => a.slerp(b, amount as f32),
+			(true, false) => a,
+			(false, true) => b,
+			(false, false) => Quat::IDENTITY,
+		}
 	}
 }
 

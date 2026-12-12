@@ -9,6 +9,7 @@ use atomic_arena::Arena;
 use glam::{Quat, Vec3};
 
 use crate::{
+	Tweenable,
 	clock::{Clock, ClockId, ClockTime, State as ClockState},
 	listener::{Listener, ListenerId},
 	modulator::{Modulator, ModulatorId},
@@ -181,7 +182,10 @@ impl ListenerInfo {
 	pub fn interpolated_orientation(self, amount: f32) -> mint::Quaternion<f32> {
 		let orientation: Quat = self.orientation.into();
 		let previous_orientation: Quat = self.previous_orientation.into();
-		previous_orientation.lerp(orientation, amount).into()
+		// Route through `Tweenable` (not `Quat::lerp`, which turns a
+		// zero/non-finite endpoint into NaN) so invalid orientations
+		// fall back to a finite quaternion instead of NaN gains.
+		Quat::interpolate(previous_orientation, orientation, amount.into()).into()
 	}
 }
 

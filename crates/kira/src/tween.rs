@@ -92,6 +92,11 @@ pub struct Tween {
 
 impl Tween {
 	pub(super) fn value(&self, time: f64) -> f64 {
+		// A zero-duration tween is already at its end value; dividing
+		// by its duration would produce NaN/inf.
+		if self.duration.is_zero() {
+			return 1.0;
+		}
 		self.easing.apply(time / self.duration.as_secs_f64())
 	}
 }
@@ -103,5 +108,27 @@ impl Default for Tween {
 			duration: Duration::from_millis(10),
 			easing: Easing::Linear,
 		}
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use glam::Quat;
+
+	#[test]
+	#[allow(clippy::float_cmp)]
+	fn zero_duration_tween_is_at_its_end_value() {
+		let tween = Tween {
+			duration: Duration::ZERO,
+			..Default::default()
+		};
+		assert_eq!(tween.value(0.0), 1.0);
+	}
+
+	#[test]
+	fn invalid_quat_interpolate_falls_back_to_finite_operand() {
+		let zero = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+		assert_eq!(Quat::interpolate(zero, Quat::IDENTITY, 0.5), Quat::IDENTITY);
 	}
 }
