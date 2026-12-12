@@ -174,16 +174,26 @@ impl StreamManager {
 			// Disabled on macos due to audio artifacts that seem to occur when the device is
 			// queried while playing.
 			// see: https://github.com/tesselode/kira/issues/38
+			//
+			// Only the default device's id is compared on every check. Querying the device's
+			// default output config activates an audio client, which on Windows (WASAPI)
+			// spawns a new audio work-item thread each time, so the config is only queried
+			// when the default device has actually changed.
 			#[cfg(not(target_os = "macos"))]
 			if !self.custom_device {
-				if let Ok((device, mut config)) = default_device_and_config() {
-					let device_id = device_id(&device);
-					let sample_rate = config.sample_rate;
-					if device_id != self.device_id || sample_rate != self.sample_rate {
-						self.stop_stream();
-						*unhandled_stream_error_consumer = self
-							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
-							.unwrap();
+				if let Some(device) = cpal::default_host().default_output_device() {
+					if device_id(&device) != self.device_id {
+						if let Ok(config) = device.default_output_config() {
+							let mut config = config.config();
+							self.stop_stream();
+							*unhandled_stream_error_consumer = self
+								.start_stream(
+									&device,
+									&mut config,
+									num_stream_errors_discarded.clone(),
+								)
+								.unwrap();
+						}
 					}
 				}
 			}
