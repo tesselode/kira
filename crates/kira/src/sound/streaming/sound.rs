@@ -101,22 +101,6 @@ pub(crate) struct StreamingSound {
 	shared: Arc<Shared>,
 }
 
-impl Drop for StreamingSound {
-	fn drop(&mut self) {
-		self.shared.dropped.store(true, Ordering::Release);
-		let handle = self
-			.shared
-			.handle
-			.swap(std::ptr::NonNull::dangling().as_ptr(), Ordering::SeqCst);
-		if !handle.is_null() {
-			// SAFETY: pointer initially stored once from a Box
-			let handle = unsafe { Box::from_raw(handle) };
-			handle.thread().unpark();
-			let _ = handle.join();
-		}
-	}
-}
-
 impl StreamingSound {
 	#[must_use]
 	pub(super) fn new<Error: Send + 'static>(
@@ -229,6 +213,17 @@ impl StreamingSound {
 		if self.command_readers.on_sync.read().is_some() {
 			self.discard_buffered_frames();
 		}
+	}
+}
+
+impl Drop for StreamingSound {
+	fn drop(&mut self) {
+		// the decode scheduler's thread only ends once the sound is stopped or
+		// reaches its end. a sound can be dropped without either happening, for
+		// example when it's refused because the sound limit was reached, or when
+		// the audio manager is dropped while it's playing, so mark it stopped here
+		// to end the thread.
+		self.shared.set_state(PlaybackState::Stopped);
 	}
 }
 
