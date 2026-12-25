@@ -12,6 +12,9 @@ pub struct LfoBuilder {
 	/// The oscillation pattern.
 	pub waveform: Waveform,
 	/// How quickly the value oscillates.
+	///
+	/// A negative frequency plays the waveform backwards. For example,
+	/// [`Waveform::Saw`] will fall instead of rise.
 	pub frequency: Value<f64>,
 	/// How much the value oscillates.
 	///
@@ -43,6 +46,9 @@ impl LfoBuilder {
 	}
 
 	/// Sets how quickly the value oscillates.
+	///
+	/// A negative frequency plays the waveform backwards. For example,
+	/// [`Waveform::Saw`] will fall instead of rise.
 	#[must_use = "This method consumes self and returns a modified LfoBuilder, so the return value should be used"]
 	pub fn frequency(self, frequency: impl Into<Value<f64>>) -> Self {
 		Self {
