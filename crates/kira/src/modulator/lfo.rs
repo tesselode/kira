@@ -33,6 +33,7 @@ struct Lfo {
 	offset: Parameter,
 	command_readers: CommandReaders,
 	shared: Arc<LfoShared>,
+	/// The current phase in turns, not in radians.
 	phase: f64,
 	value: f64,
 }

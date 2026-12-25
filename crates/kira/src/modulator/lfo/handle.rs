@@ -26,6 +26,9 @@ impl LfoHandle {
 
 	handle_param_setters! {
 		/// Sets how quickly the value oscillates.
+		///
+		/// A negative frequency plays the waveform backwards. For example,
+		/// [`Waveform::Saw`] will fall instead of rise.
 		frequency: f64,
 
 		/// Sets how much the value oscillates.
