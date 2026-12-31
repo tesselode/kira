@@ -29,6 +29,7 @@ enum State {
 	Running {
 		stream: Stream,
 		renderer_consumer: Consumer<RendererWithCpuUsage>,
+		unhandled_stream_error_consumer: Consumer<cpal::Error>,
 	},
 }
 
@@ -94,27 +95,25 @@ impl StreamManager {
 				custom_device,
 				buffer_size,
 			};
-			let mut unhandled_stream_error_consumer = match stream_manager.start_stream(
+			match stream_manager.start_stream(
 				&device,
 				&mut config,
 				num_stream_errors_discarded.clone(),
 			) {
-				Ok(unhandled_stream_error_consumer) => {
+				Ok(()) => {
 					initial_result_producer.push(Ok(())).unwrap();
-					unhandled_stream_error_consumer
 				}
 				Err(err) => {
 					initial_result_producer.push(Err(err)).unwrap();
 					return;
 				}
-			};
+			}
 			loop {
 				std::thread::sleep(CHECK_STREAM_INTERVAL);
 				if should_drop.load(Ordering::SeqCst) {
 					break;
 				}
 				stream_manager.check_stream(
-					&mut unhandled_stream_error_consumer,
 					&mut handled_stream_error_producer,
 					&num_stream_errors_discarded,
 				);
@@ -136,55 +135,85 @@ impl StreamManager {
 		})
 	}
 
-	/// Restarts the stream if the audio device gets disconnected.
+	/// Restarts the stream if the audio device gets disconnected or changes,
+	/// and retries starting a stream while idle.
 	fn check_stream(
 		&mut self,
-		unhandled_stream_error_consumer: &mut Consumer<cpal::Error>,
 		handled_stream_error_producer: &mut Producer<cpal::Error>,
 		num_stream_errors_discarded: &Arc<AtomicU64>,
 	) {
-		if let State::Running { .. } = &self.state {
+		let mut should_restart = false;
+		if let State::Running {
+			unhandled_stream_error_consumer,
+			..
+		} = &mut self.state
+		{
 			while let Ok(error) = unhandled_stream_error_consumer.pop() {
 				match error.kind() {
 					// check for device disconnection
 					cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
-						self.stop_stream();
-						if let Ok((device, mut config)) = default_device_and_config() {
-							// TODO: gracefully handle errors that occur in this function
-							*unhandled_stream_error_consumer = self
-								.start_stream(
-									&device,
-									&mut config,
-									num_stream_errors_discarded.clone(),
-								)
-								.unwrap();
-						}
+						should_restart = true;
 					}
 					// cpal::ErrorKind::BackendSpecific { err: _ } | StreamError::BufferUnderrun => {}
 					_ => {}
 				}
-				match handled_stream_error_producer.push(error) {
-					Ok(()) => {}
-					Err(PushError::Full(_stream_error)) => {
-						num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
+				push_handled_error(
+					handled_stream_error_producer,
+					num_stream_errors_discarded,
+					error,
+				);
+			}
+		}
+
+		if should_restart {
+			self.stop_stream();
+		}
+
+		// check for device changes if a custom device hasn't been specified
+		// Disabled on macos due to audio artifacts that seem to occur when the device is
+		// queried while playing.
+		// see: https://github.com/tesselode/kira/issues/38
+		#[cfg(not(target_os = "macos"))]
+		if matches!(self.state, State::Running { .. }) && !self.custom_device {
+			if let Ok((device, mut config)) = default_device_and_config() {
+				let device_id = device_id(&device);
+				let sample_rate = config.sample_rate;
+				if device_id != self.device_id || sample_rate != self.sample_rate {
+					self.stop_stream();
+					if let Err(Error::CpalError(error)) =
+						self.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
+					{
+						push_handled_error(
+							handled_stream_error_producer,
+							num_stream_errors_discarded,
+							error,
+						);
 					}
+					return;
 				}
 			}
-			// check for device changes if a custom device hasn't been specified
-			// Disabled on macos due to audio artifacts that seem to occur when the device is
-			// queried while playing.
-			// see: https://github.com/tesselode/kira/issues/38
-			#[cfg(not(target_os = "macos"))]
-			if !self.custom_device {
-				if let Ok((device, mut config)) = default_device_and_config() {
-					let device_id = device_id(&device);
-					let sample_rate = config.sample_rate;
-					if device_id != self.device_id || sample_rate != self.sample_rate {
-						self.stop_stream();
-						*unhandled_stream_error_consumer = self
-							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
-							.unwrap();
+		}
+
+		if matches!(self.state, State::Idle { .. }) {
+			match default_device_and_config() {
+				Ok((device, mut config)) => {
+					if let Err(Error::CpalError(error)) =
+						self.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
+					{
+						push_handled_error(
+							handled_stream_error_producer,
+							num_stream_errors_discarded,
+							error,
+						);
 					}
+				}
+				Err(Error::NoDefaultOutputDevice) => {}
+				Err(Error::CpalError(error)) => {
+					push_handled_error(
+						handled_stream_error_producer,
+						num_stream_errors_discarded,
+						error,
+					);
 				}
 			}
 		}
@@ -195,7 +224,7 @@ impl StreamManager {
 		device: &Device,
 		config: &mut StreamConfig,
 		num_stream_errors_discarded: Arc<AtomicU64>,
-	) -> Result<Consumer<cpal::Error>, Error> {
+	) -> Result<(), Error> {
 		let mut renderer =
 			if let State::Idle { renderer } = std::mem::replace(&mut self.state, State::Empty) {
 				renderer
@@ -208,13 +237,12 @@ impl StreamManager {
 		if sample_rate != self.sample_rate {
 			renderer.on_change_sample_rate(sample_rate);
 		}
-		self.device_id = device_id;
 		self.sample_rate = sample_rate;
-		let (mut renderer_wrapper, renderer_consumer) = SendOnDrop::new(renderer);
+		let (mut renderer_wrapper, mut renderer_consumer) = SendOnDrop::new(renderer);
 		let (mut unhandled_stream_error_producer, unhandled_stream_error_consumer) =
 			RingBuffer::new(64);
 		let channels = config.channels;
-		let stream = device.build_output_stream(
+		let stream = match device.build_output_stream(
 			*config,
 			move |data: &mut [f32], _| {
 				#[cfg(feature = "assert_no_alloc")]
@@ -231,13 +259,31 @@ impl StreamManager {
 				}
 			},
 			None,
-		)?;
-		stream.play()?;
+		) {
+			Ok(stream) => stream,
+			Err(err) => {
+				let renderer = renderer_consumer
+					.pop()
+					.expect("Could not retrieve the renderer after failing to build a stream");
+				self.state = State::Idle { renderer };
+				return Err(err.into());
+			}
+		};
+		if let Err(err) = stream.play() {
+			drop(stream);
+			let renderer = renderer_consumer
+				.pop()
+				.expect("Could not retrieve the renderer after failing to play a stream");
+			self.state = State::Idle { renderer };
+			return Err(err.into());
+		}
+		self.device_id = device_id;
 		self.state = State::Running {
 			stream,
 			renderer_consumer,
+			unhandled_stream_error_consumer,
 		};
-		Ok(unhandled_stream_error_consumer)
+		Ok(())
 	}
 
 	fn stop_stream(&mut self) {
@@ -254,6 +300,19 @@ impl StreamManager {
 			self.state = State::Idle { renderer };
 		} else {
 			panic!("Trying to stop the stream when it's not running")
+		}
+	}
+}
+
+fn push_handled_error(
+	handled_stream_error_producer: &mut Producer<cpal::Error>,
+	num_stream_errors_discarded: &Arc<AtomicU64>,
+	error: cpal::Error,
+) {
+	match handled_stream_error_producer.push(error) {
+		Ok(()) => {}
+		Err(PushError::Full(_stream_error)) => {
+			num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
 		}
 	}
 }

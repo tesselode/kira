@@ -59,6 +59,11 @@ impl CpalBackend {
 	}
 
 	/// Returns the oldest available stream error in the queue.
+	///
+	/// When the output device becomes unavailable or the stream is invalidated,
+	/// the backend stops the stream and keeps retrying in the background until
+	/// an output device is available again. Errors encountered while restarting
+	/// the stream are also pushed to this queue.
 	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
 	pub fn pop_error(&mut self) -> Option<cpal::Error> {
 		if let State::Initialized {
